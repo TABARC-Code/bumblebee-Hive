@@ -7,3 +7,6 @@
 
 # goreleaser output
 /dist/
+
+# local Claude Code chat exports; transcripts are not project files
+.claude/chat-exports/
