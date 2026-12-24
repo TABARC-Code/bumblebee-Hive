@@ -27,7 +27,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,19 +85,18 @@ func resolveRoots(profile string, explicit []string, opts rootsOpts) (roots []sc
 		}
 		roots = make([]scanner.Root, 0, len(explicit))
 		for _, p := range explicit {
-			resolved, err := resolveExplicitRoot(p)
-			if err != nil {
+			if err := validateExplicitRoot(p); err != nil {
 				return nil, nil, err
 			}
-			kind := classifyRoot(resolved, profile)
-			if isBroadHomeRoot(resolved) && profile != model.ProfileDeep {
+			kind := classifyRoot(p, profile)
+			if isBroadHomeRoot(p) && profile != model.ProfileDeep {
 				return nil, nil, fmt.Errorf(
 					"profile=%s refuses broad home/filesystem root %q.\n"+
 						"baseline and project profiles are source/root-allowlist inventories — they do not walk bare home directories.\n"+
 						"For an incident-response exposure scan that does walk home roots, re-run with --profile deep.",
 					profile, p)
 			}
-			roots = append(roots, scanner.Root{Path: resolved, Kind: kind})
+			roots = append(roots, scanner.Root{Path: p, Kind: kind})
 		}
 		return roots, notes, nil
 	}
@@ -180,23 +181,38 @@ func isBroadHomeRoot(path string) bool {
 	if err != nil {
 		abs = path
 	}
-	abs = filepath.Clean(abs)
-	if abs == "/" {
-		return true
-	}
+	// Check the path as written and as resolved, against the home directory
+	// as written and as resolved: either side may go through a symlink.
+	var homes []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if abs == filepath.Clean(home) {
+		homes = withResolved(home)
+	}
+	for _, p := range withResolved(abs) {
+		switch p {
+		case "/", "/Users", "/home", "/var/home", "/root":
 			return true
 		}
-	}
-	switch abs {
-	case "/Users", "/home", "/root":
-		return true
-	}
-	if dir, _ := filepath.Split(abs); dir == "/Users/" || dir == "/home/" {
-		return true
+		switch filepath.Dir(p) {
+		case "/Users", "/home", "/var/home":
+			return true
+		}
+		for _, h := range homes {
+			if p == h {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// withResolved returns path cleaned, plus its symlink-resolved form if that
+// can be determined.
+func withResolved(path string) []string {
+	out := []string{filepath.Clean(path)}
+	if r, err := filepath.EvalSymlinks(path); err == nil && r != out[0] {
+		out = append(out, r)
+	}
+	return out
 }
 
 // baselineHomeCandidates returns the per-home set of curated baseline
@@ -563,85 +579,58 @@ func browserExtensionCandidateRoots(home string) []string {
 	return roots
 }
 
-// resolveExplicitRoot validates and returns the real path for an operator-
-// supplied --root argument. It makes the path absolute, follows any symlink
-// once, and confirms the result is an accessible directory. A missing,
-// inaccessible, or non-directory path is returned as an error so the caller
-// can fail before any scan_summary is emitted (preventing a false
-// status=complete).
-func resolveExplicitRoot(path string) (string, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", fmt.Errorf("explicit root %q: empty value", path)
+// validateExplicitRoot checks that an operator-supplied --root is a directory
+// we can list, so a bad root fails before any scan_summary is emitted. The
+// path is not rewritten: the walker follows a symlinked root itself.
+func validateExplicitRoot(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("explicit root %q: empty value", path)
 	}
-	abs, err := filepath.Abs(trimmed)
+	dir, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("explicit root %q: %w", path, err)
+		return fmt.Errorf("explicit root %q is not accessible: %w", path, err)
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	defer dir.Close()
+	info, err := dir.Stat()
 	if err != nil {
-		return "", fmt.Errorf("explicit root %q is not accessible: %w", path, err)
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("explicit root %q is not accessible: %w", path, err)
+		return fmt.Errorf("explicit root %q is not accessible: %w", path, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("explicit root %q is not a directory", path)
+		return fmt.Errorf("explicit root %q is not a directory", path)
 	}
-	return resolved, nil
-}
-
-// resolveCandidateRoot resolves the real path of an auto-discovered profile
-// default root (e.g. a Homebrew prefix or per-user toolchain dir). Unlike
-// resolveExplicitRoot it is soft: absent, broken-symlink, or non-directory
-// paths return (false) rather than an error, because absent defaults are
-// normal on most hosts.
-func resolveCandidateRoot(path string) (string, bool) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", false
+	if _, err := dir.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("explicit root %q is not readable: %w", path, err)
 	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = trimmed
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", false
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", false
-	}
-	return resolved, true
+	return nil
 }
 
 // filterExistingRoots returns the subset of candidate roots that exist
-// as directories, along with a short note describing how many were
-// skipped. Symlinks are resolved to real paths so the walker never follows
-// symlinks deeper inside the tree. Absent candidates are normal on most
-// developer machines.
+// as directories, along with notes describing what was skipped. Absent
+// candidates are normal on most developer machines. A candidate that is a
+// symlink to a home or filesystem root is skipped, since the walker would
+// follow it.
 func filterExistingRoots(candidates []scanner.Root) ([]scanner.Root, []string) {
 	var present []scanner.Root
+	var notes []string
 	skipped := 0
 	for _, c := range candidates {
-		resolved, ok := resolveCandidateRoot(c.Path)
-		if !ok {
+		info, err := os.Stat(c.Path)
+		if err != nil || !info.IsDir() {
 			skipped++
 			continue
 		}
-		c.Path = resolved
+		if isBroadHomeRoot(c.Path) {
+			notes = append(notes, fmt.Sprintf("default root %q skipped: it resolves to a home or filesystem root", c.Path))
+			continue
+		}
 		present = append(present, c)
 	}
 	if len(present) == 0 {
 		return nil, nil
 	}
-	if skipped == 0 {
-		return present, nil
+	if skipped > 0 {
+		notes = append(notes, fmt.Sprintf("default roots: %d present, %d candidate paths absent (use --root to override)",
+			len(present), skipped))
 	}
-	return present, []string{
-		fmt.Sprintf("default roots: %d present, %d candidate paths absent (use --root to override)",
-			len(present), skipped),
-	}
+	return present, notes
 }

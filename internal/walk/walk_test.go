@@ -101,3 +101,38 @@ func mustWrite(t *testing.T, p, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestWalkFollowsSymlinkedRootKeepingLogicalPaths(t *testing.T) {
+	target := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(target, "extensions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "extensions", "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An inner symlink must still not be followed.
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(target, "inner")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	root := filepath.Join(t.TempDir(), ".vscode")
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	if err := Walk(Options{Roots: []string{root}}, func(path string, _ fs.DirEntry) error {
+		seen[path] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "extensions", "package.json"); !seen[want] {
+		t.Fatalf("missing %q in %v", want, seen)
+	}
+	if seen[filepath.Join(root, "inner", "secret")] {
+		t.Fatal("followed a symlink below the root")
+	}
+}

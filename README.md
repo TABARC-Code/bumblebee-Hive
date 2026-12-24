@@ -142,11 +142,11 @@ bumblebee roots --profile baseline
 
 `--root` is a filesystem path to scan; repeatable, required for `deep`,
 optional for the other profiles. Explicit `--root` paths are validated
-before the scan starts: a missing path, a non-directory target, or a
-broken symlink is a fatal error before any output is written. Symlinks
-in explicit `--root` paths are resolved to the real path at the root
-boundary; symlinks encountered deeper inside the tree are not followed
-during the walk. `--ecosystem` is repeatable and
+before the scan starts: a missing, unreadable, or non-directory path, or
+a broken symlink, is a fatal error before any output is written. A root
+that is itself a symlink is followed, and records keep the path you gave;
+symlinks deeper inside the tree are not followed. `baseline` and `project`
+refuse a root that leads to a home or filesystem root through a symlink. `--ecosystem` is repeatable and
 comma-separated. `--exposure-catalog` accepts a JSON file or a directory
 of `*.json` catalogs (merged non-recursively, all files must share
 `schema_version`). `--findings-only` requires `--exposure-catalog` and
@@ -167,7 +167,7 @@ The `status` field on `scan_summary` has three values:
 |---|---|
 | `complete` | Scan ran to full completion. Safe to promote as current inventory. |
 | `partial` | Scan was interrupted — by timeout (`--max-duration`), cancellation (SIGINT/SIGTERM), or HTTP delivery failure — and may not cover all configured roots. Treat as supplemental evidence only; the previous `complete` run remains authoritative. |
-| `error` | Scan failed entirely (no records emitted). |
+| `error` | Scan failed before it could consider any file. |
 
 Package record:
 

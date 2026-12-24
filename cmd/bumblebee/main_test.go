@@ -745,40 +745,85 @@ func TestResolveRootsExplicitMissingRootFails(t *testing.T) {
 	}
 }
 
-func TestResolveRootsExplicitSymlinkRootResolves(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "target")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatal(err)
-	}
+func TestResolveRootsExplicitSymlinkRootKeepsPath(t *testing.T) {
+	target := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	roots, _, err := resolveRoots(model.ProfileDeep, []string{link}, rootsOpts{})
 	if err != nil {
-		t.Fatalf("symlink explicit root should resolve: %v", err)
+		t.Fatal(err)
 	}
-	if len(roots) != 1 {
-		t.Fatalf("roots = %v, want exactly one", roots)
-	}
-	if roots[0].Path != target {
-		t.Fatalf("root path = %q, want resolved target %q", roots[0].Path, target)
+	if len(roots) != 1 || roots[0].Path != link {
+		t.Fatalf("roots = %v, want the path as given %q", roots, link)
 	}
 }
 
-func TestResolveExplicitRootEmptyValue(t *testing.T) {
-	if _, err := resolveExplicitRoot("   "); err == nil {
+func TestBaselineRefusesSymlinkedHome(t *testing.T) {
+	home := t.TempDir()
+	link := filepath.Join(t.TempDir(), "homelink")
+	if err := os.Symlink(home, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// Either side of the comparison may be the symlink.
+	for _, c := range []struct{ home, root string }{{home, link}, {link, home}, {link, link}} {
+		t.Setenv("HOME", c.home)
+		if _, _, err := resolveRoots(model.ProfileBaseline, []string{c.root}, rootsOpts{}); err == nil {
+			t.Errorf("HOME=%q --root %q: want refusal", c.home, c.root)
+		}
+	}
+}
+
+func TestProjectDefaultRootLinkedToHomeIsSkipped(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, "code"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(home, "src")
+	if err := os.Symlink(home, src); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	roots, _, err := resolveRoots(model.ProfileProject, nil, rootsOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range roots {
+		if r.Path == src {
+			t.Fatalf("root linked to home was kept: %v", roots)
+		}
+	}
+}
+
+func TestExplicitUnreadableRootFails(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if f, err := os.Open(dir); err == nil {
+		f.Close()
+		t.Skip("running with permission to read anything")
+	}
+	if err := validateExplicitRoot(dir); err == nil {
+		t.Fatal("expected unreadable root to fail")
+	}
+}
+
+func TestValidateExplicitRootEmptyValue(t *testing.T) {
+	if err := validateExplicitRoot("   "); err == nil {
 		t.Fatal("expected error for empty explicit root")
 	}
 }
 
-func TestResolveExplicitRootNotDirectory(t *testing.T) {
+func TestValidateExplicitRootNotDirectory(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "file")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	if _, err := resolveExplicitRoot(f.Name()); err == nil {
+	if err := validateExplicitRoot(f.Name()); err == nil {
 		t.Fatalf("expected error for non-directory explicit root %q", f.Name())
 	}
 }
