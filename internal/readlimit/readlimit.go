@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -32,7 +33,7 @@ func ReadBounded(path string, max int64, diag func(level, path, msg string)) ([]
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
-	if max <= 0 {
+	if max <= 0 || max == math.MaxInt64 { // max+1 below would overflow
 		return io.ReadAll(f)
 	}
 	// Read at most max+1 bytes. If we get more than max the file exceeds

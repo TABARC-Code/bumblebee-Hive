@@ -36,10 +36,8 @@ func (s *Scanner) ScanLockfile(path string, base model.Record) error {
 		return err
 	}
 	projectPath := filepath.Dir(path)
-	entries, err := parseYarnLock(data)
-	if err != nil {
-		return err
-	}
+	// Entries parsed before a scanner error are still emitted below.
+	entries, scanErr := parseYarnLock(data)
 	directs := loadDirectDeps(filepath.Join(projectPath, "package.json"), s.MaxFileSize, s.Diag)
 	for _, e := range entries {
 		if e.name == "" || e.version == "" {
@@ -61,7 +59,7 @@ func (s *Scanner) ScanLockfile(path string, base model.Record) error {
 		r.Confidence = "high"
 		s.Emit(r)
 	}
-	return nil
+	return scanErr
 }
 
 // loadDirectDeps reads a package.json sibling to the lockfile and returns a
@@ -78,13 +76,7 @@ func loadDirectDeps(path string, maxSize int64, diag func(level, path, msg strin
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	if maxSize > 0 && info.Size() > maxSize {
-		if diag != nil {
-			diag("warn", path, "skipping direct-dependency resolution: package.json exceeds max file size")
-		}
-		return nil
-	}
-	data, err := os.ReadFile(path)
+	data, err := readlimit.ReadBounded(path, maxSize, nil)
 	if err != nil {
 		if diag != nil {
 			diag("warn", path, "read package.json for direct-dependency resolution: "+err.Error())

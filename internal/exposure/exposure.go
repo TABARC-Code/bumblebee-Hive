@@ -15,9 +15,7 @@ package exposure
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +23,7 @@ import (
 
 	"github.com/perplexityai/bumblebee/internal/model"
 	"github.com/perplexityai/bumblebee/internal/normalize"
+	"github.com/perplexityai/bumblebee/internal/readlimit"
 )
 
 // Catalog is a parsed exposure catalog.
@@ -204,29 +203,14 @@ func loadDir(path string, maxSize int64) (*Catalog, error) {
 //
 // maxSize bounds the read in bytes. A value of 0 or less means
 // unbounded. Files larger than maxSize return an error without being
-// read into memory, matching the per-ecosystem readBounded discipline.
+// read into memory, matching the per-ecosystem readlimit discipline.
 //
 // LoadFile errors if path is a directory; use Load for the file-or-dir
 // auto-detect entry point used by the CLI.
 func LoadFile(path string, maxSize int64) (*Catalog, error) {
-	f, err := os.Open(path)
+	data, err := readlimit.ReadBounded(path, maxSize, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("read exposure catalog: not a regular file")
-	}
-	if maxSize > 0 && info.Size() > maxSize {
-		return nil, fmt.Errorf("exposure catalog %s exceeds max size %d bytes (file is %d)", path, maxSize, info.Size())
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
+		return nil, fmt.Errorf("read exposure catalog %s: %w", path, err)
 	}
 	return Parse(data)
 }

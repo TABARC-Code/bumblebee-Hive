@@ -41,10 +41,8 @@ func (s *Scanner) ScanGemfileLock(path string, base model.Record) error {
 		return err
 	}
 	projectPath := filepath.Dir(path)
-	gems, err := parseGemfileLock(data)
-	if err != nil {
-		return err
-	}
+	// Gems parsed before a scanner error are still emitted below.
+	gems, scanErr := parseGemfileLock(data)
 	for _, g := range gems {
 		r := base
 		r.Ecosystem = Ecosystem
@@ -58,7 +56,7 @@ func (s *Scanner) ScanGemfileLock(path string, base model.Record) error {
 		r.Confidence = "high"
 		s.Emit(r)
 	}
-	return nil
+	return scanErr
 }
 
 type gemEntry struct {

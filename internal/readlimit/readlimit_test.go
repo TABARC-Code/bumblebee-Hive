@@ -1,6 +1,7 @@
 package readlimit
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,5 +107,16 @@ func TestReadBoundedNilDiagOnExceed(t *testing.T) {
 	_, err := ReadBounded(p, 3, nil)
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestReadBoundedMaxInt64(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, err := ReadBounded(p, math.MaxInt64, nil)
+	if err != nil || string(data) != "data" {
+		t.Fatalf("data=%q err=%v", data, err)
 	}
 }

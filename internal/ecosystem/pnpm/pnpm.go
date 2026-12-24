@@ -158,14 +158,10 @@ func (s *Scanner) ScanLockfile(path string, base model.Record) error {
 			s.Diag(level, path, msg)
 		}
 	}
-	entries, err := parsePnpmPackages(data, diag)
-	if err != nil {
-		return err
-	}
-	directs, err := parsePnpmImporterDirects(data)
-	if err != nil {
-		return err
-	}
+	// Entries parsed before a scanner error are still emitted below.
+	entries, scanErr := parsePnpmPackages(data, diag)
+	// On error directs is empty, which leaves DirectDependency unset.
+	directs, _ := parsePnpmImporterDirects(data)
 
 	for _, e := range entries {
 		if e.name == "" || e.version == "" {
@@ -209,7 +205,7 @@ func (s *Scanner) ScanLockfile(path string, base model.Record) error {
 		r.Confidence = "high"
 		s.Emit(r)
 	}
-	return nil
+	return scanErr
 }
 
 func directKey(name, version string) string { return name + "\x00" + version }

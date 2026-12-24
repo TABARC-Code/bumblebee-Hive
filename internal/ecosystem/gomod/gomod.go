@@ -81,10 +81,8 @@ func (s *Scanner) ScanGoMod(path string, base model.Record) error {
 		return err
 	}
 	projectPath := filepath.Dir(path)
-	reqs, err := parseGoModRequires(data)
-	if err != nil {
-		return err
-	}
+	// Requirements parsed before a scanner error are still emitted below.
+	reqs, scanErr := parseGoModRequires(data)
 	for _, r := range reqs {
 		if r.module == "" || r.version == "" {
 			continue
@@ -109,7 +107,7 @@ func (s *Scanner) ScanGoMod(path string, base model.Record) error {
 		rec.Confidence = "medium"
 		s.Emit(rec)
 	}
-	return nil
+	return scanErr
 }
 
 type goModRequire struct {

@@ -108,13 +108,7 @@ func loadDirectDeps(path string, maxSize int64, diag func(level, path, msg strin
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	if maxSize > 0 && info.Size() > maxSize {
-		if diag != nil {
-			diag("warn", path, "skipping direct-dependency resolution: package.json exceeds max file size")
-		}
-		return nil
-	}
-	data, err := os.ReadFile(path)
+	data, err := readlimit.ReadBounded(path, maxSize, nil)
 	if err != nil {
 		if diag != nil {
 			diag("warn", path, "read package.json for direct-dependency resolution: "+err.Error())

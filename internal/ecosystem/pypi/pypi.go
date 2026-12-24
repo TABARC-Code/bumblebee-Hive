@@ -134,14 +134,12 @@ func (s *Scanner) ScanEggInfo(pkgInfoPath, eggInfoDir string, base model.Record)
 }
 
 func (s *Scanner) readOptional(path string) ([]byte, bool) {
+	// Stat first so a FIFO is never opened; ReadBounded enforces the cap.
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, false
 	}
-	if s.MaxFileSize > 0 && info.Size() > s.MaxFileSize {
-		return nil, false
-	}
-	b, err := os.ReadFile(path)
+	b, err := readlimit.ReadBounded(path, s.MaxFileSize, nil)
 	if err != nil {
 		return nil, false
 	}
