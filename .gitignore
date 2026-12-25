@@ -10,3 +10,17 @@
 
 # local Claude Code chat exports; transcripts are not project files
 .claude/chat-exports/
+
+
+# goreleaser output
+
+**/chat-exports/
+**/chat_exports/
+**/chat-transcripts/
+**/conversation-exports/
+**/conversation-logs/
+**/.claude/projects/
+**/.claude/debug/
+**/.claude/session-env/
+**/.claude/history.jsonl
+**/.claude/settings.local.json
