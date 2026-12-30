@@ -262,6 +262,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	// interrupted records that the context stopped us from doing some work. A
 	// deadline or signal arriving after the last file is not an interruption.
 	var interrupted atomic.Bool
+	var scanErrors atomic.Int64
 
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Concurrency; i++ {
@@ -321,6 +322,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 					err = bxS.ScanFirefoxExtensions(j.path, cfg.BaseRecord)
 				}
 				if err != nil {
+					scanErrors.Add(1)
 					cfg.Emitter.Diag("error", j.path, err.Error())
 				}
 			}
@@ -484,12 +486,15 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		res.TimedOut = true
 	}
 
-	// Build runErr from walk and context errors. Context errors (timeout,
+	// Build runErr from scanner, walk and context errors. Context errors (timeout,
 	// cancellation) are surfaced here so callers can detect them through
 	// runErr via errors.Is rather than needing to inspect the context.
 	var runErr error
 	if walkErr != nil {
 		runErr = walkErr
+	}
+	if n := scanErrors.Load(); n != 0 {
+		runErr = errors.Join(runErr, fmt.Errorf("%d inventory input(s) could not be fully scanned", n))
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil && interrupted.Load() {
 		if runErr != nil {
