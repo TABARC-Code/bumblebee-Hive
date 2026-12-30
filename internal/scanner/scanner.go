@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -258,6 +259,9 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		extra2      string // generic slot 2 (e.g., extDir, version)
 	}
 	jobs := make(chan job, 256)
+	// interrupted records that the context stopped us from doing some work. A
+	// deadline or signal arriving after the last file is not an interruption.
+	var interrupted atomic.Bool
 
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Concurrency; i++ {
@@ -267,6 +271,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 			for j := range jobs {
 				select {
 				case <-ctx.Done():
+					interrupted.Store(true)
 					return
 				default:
 				}
@@ -348,6 +353,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	send := func(j job) bool {
 		select {
 		case <-ctx.Done():
+			interrupted.Store(true)
 			return false
 		default:
 		}
@@ -359,6 +365,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		}
 		select {
 		case <-ctx.Done():
+			interrupted.Store(true)
 			return false
 		case jobs <- j:
 			return true
@@ -373,6 +380,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	walkErr := walk.Walk(walkOpts, func(path string, d fs.DirEntry) error {
 		select {
 		case <-ctx.Done():
+			interrupted.Store(true)
 			return filepath.SkipDir
 		default:
 		}
@@ -472,16 +480,31 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	suppressedMu.Lock()
 	res.PackageRecordsSuppressed = packageRecordsSuppressed
 	suppressedMu.Unlock()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if interrupted.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		res.TimedOut = true
 	}
+
+	// Build runErr from walk and context errors. Context errors (timeout,
+	// cancellation) are surfaced here so callers can detect them through
+	// runErr via errors.Is rather than needing to inspect the context.
+	var runErr error
+	if walkErr != nil {
+		runErr = walkErr
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil && interrupted.Load() {
+		if runErr != nil {
+			runErr = fmt.Errorf("%v; %w", runErr, ctxErr)
+		} else {
+			runErr = ctxErr
+		}
+	}
 	if emitErr != nil {
-		if walkErr != nil {
-			return res, fmt.Errorf("%v; %w", walkErr, emitErr)
+		if runErr != nil {
+			return res, fmt.Errorf("%v; %w", runErr, emitErr)
 		}
 		return res, emitErr
 	}
-	return res, walkErr
+	return res, runErr
 }
 
 // rootPaths is a small adapter so the walker keeps its []string contract.

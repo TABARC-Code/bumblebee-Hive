@@ -194,7 +194,27 @@ func Walk(opts Options, visit Visitor) error {
 }
 
 func walkOne(root string, excludes map[string]struct{}, seen map[string]struct{}, onErr func(string, error), visit Visitor) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	// A root that is itself a symlink is followed, once, at this boundary.
+	// WalkDir would otherwise visit the link as a plain file and stop. Paths
+	// are reported under the root as configured, because parsers recognise
+	// files by path segments (".vscode/extensions") and record_id includes
+	// source_file.
+	target := root
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			// Excludes also apply to where the link points.
+			if isExcluded(resolved, filepath.Base(resolved), excludes) {
+				return nil
+			}
+			target = resolved
+		}
+	}
+	return filepath.WalkDir(target, func(path string, d fs.DirEntry, err error) error {
+		if target != root {
+			if rel, rerr := filepath.Rel(target, path); rerr == nil {
+				path = filepath.Join(root, rel)
+			}
+		}
 		if err != nil {
 			if onErr != nil {
 				onErr(path, err)
@@ -206,14 +226,18 @@ func walkOne(root string, excludes map[string]struct{}, seen map[string]struct{}
 			return nil
 		}
 		if d.IsDir() {
-			if isExcluded(path, d.Name(), excludes) {
+			name := d.Name()
+			if path == root {
+				name = filepath.Base(root)
+			}
+			if isExcluded(path, name, excludes) {
 				return filepath.SkipDir
 			}
 			// Directory symlinks are never descended into. filepath.WalkDir
 			// does not follow them on its own, and we explicitly skip any
 			// directory-shaped symlink we encounter so the walker never
 			// crosses into an unrelated subtree by indirection.
-			if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if info, lerr := os.Lstat(path); path != root && lerr == nil && info.Mode()&os.ModeSymlink != 0 {
 				return filepath.SkipDir
 			}
 			// Symlink-loop guard via device+inode.

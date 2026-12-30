@@ -27,13 +27,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/perplexityai/bumblebee/internal/model"
+	"github.com/perplexityai/bumblebee/internal/readlimit"
 	"github.com/perplexityai/bumblebee/internal/scanner"
 )
 
@@ -83,6 +86,9 @@ func resolveRoots(profile string, explicit []string, opts rootsOpts) (roots []sc
 		}
 		roots = make([]scanner.Root, 0, len(explicit))
 		for _, p := range explicit {
+			if err := validateExplicitRoot(p); err != nil {
+				return nil, nil, err
+			}
 			kind := classifyRoot(p, profile)
 			if isBroadHomeRoot(p) && profile != model.ProfileDeep {
 				return nil, nil, fmt.Errorf(
@@ -176,23 +182,38 @@ func isBroadHomeRoot(path string) bool {
 	if err != nil {
 		abs = path
 	}
-	abs = filepath.Clean(abs)
-	if abs == "/" {
-		return true
-	}
+	// Check the path as written and as resolved, against the home directory
+	// as written and as resolved: either side may go through a symlink.
+	var homes []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if abs == filepath.Clean(home) {
+		homes = withResolved(home)
+	}
+	for _, p := range withResolved(abs) {
+		switch p {
+		case "/", "/Users", "/home", "/var/home", "/root":
 			return true
 		}
-	}
-	switch abs {
-	case "/Users", "/home", "/root":
-		return true
-	}
-	if dir, _ := filepath.Split(abs); dir == "/Users/" || dir == "/home/" {
-		return true
+		switch filepath.Dir(p) {
+		case "/Users", "/home", "/var/home":
+			return true
+		}
+		for _, h := range homes {
+			if p == h {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// withResolved returns path cleaned, plus its symlink-resolved form if that
+// can be determined.
+func withResolved(path string) []string {
+	out := []string{filepath.Clean(path)}
+	if r, err := filepath.EvalSymlinks(path); err == nil && r != out[0] {
+		out = append(out, r)
+	}
+	return out
 }
 
 // baselineHomeCandidates returns the per-home set of curated baseline
@@ -559,11 +580,39 @@ func browserExtensionCandidateRoots(home string) []string {
 	return roots
 }
 
+// validateExplicitRoot checks that an operator-supplied --root is a directory
+// we can list, so a bad root fails before any scan_summary is emitted. The
+// path is not rewritten: the walker follows a symlinked root itself.
+func validateExplicitRoot(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("explicit root %q: empty value", path)
+	}
+	dir, err := readlimit.OpenNonblocking(path)
+	if err != nil {
+		return fmt.Errorf("explicit root %q is not accessible: %w", path, err)
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return fmt.Errorf("explicit root %q is not accessible: %w", path, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("explicit root %q is not a directory", path)
+	}
+	if _, err := dir.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("explicit root %q is not readable: %w", path, err)
+	}
+	return nil
+}
+
 // filterExistingRoots returns the subset of candidate roots that exist
-// as directories, along with a short note describing how many were
-// skipped. Absent candidates are normal on most developer machines.
+// as directories, along with notes describing what was skipped. Absent
+// candidates are normal on most developer machines. A candidate that is a
+// symlink to a home or filesystem root is skipped, since the walker would
+// follow it.
 func filterExistingRoots(candidates []scanner.Root) ([]scanner.Root, []string) {
 	var present []scanner.Root
+	var notes []string
 	skipped := 0
 	for _, c := range candidates {
 		info, err := os.Stat(c.Path)
@@ -571,16 +620,18 @@ func filterExistingRoots(candidates []scanner.Root) ([]scanner.Root, []string) {
 			skipped++
 			continue
 		}
+		if isBroadHomeRoot(c.Path) {
+			notes = append(notes, fmt.Sprintf("default root %q skipped: it resolves to a home or filesystem root", c.Path))
+			continue
+		}
 		present = append(present, c)
 	}
 	if len(present) == 0 {
 		return nil, nil
 	}
-	if skipped == 0 {
-		return present, nil
+	if skipped > 0 {
+		notes = append(notes, fmt.Sprintf("default roots: %d present, %d candidate paths absent (use --root to override)",
+			len(present), skipped))
 	}
-	return present, []string{
-		fmt.Sprintf("default roots: %d present, %d candidate paths absent (use --root to override)",
-			len(present), skipped),
-	}
+	return present, notes
 }

@@ -15,9 +15,7 @@ package exposure
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +23,7 @@ import (
 
 	"github.com/perplexityai/bumblebee/internal/model"
 	"github.com/perplexityai/bumblebee/internal/normalize"
+	"github.com/perplexityai/bumblebee/internal/readlimit"
 )
 
 // Catalog is a parsed exposure catalog.
@@ -204,29 +203,14 @@ func loadDir(path string, maxSize int64) (*Catalog, error) {
 //
 // maxSize bounds the read in bytes. A value of 0 or less means
 // unbounded. Files larger than maxSize return an error without being
-// read into memory, matching the per-ecosystem readBounded discipline.
+// read into memory, matching the per-ecosystem readlimit discipline.
 //
 // LoadFile errors if path is a directory; use Load for the file-or-dir
 // auto-detect entry point used by the CLI.
 func LoadFile(path string, maxSize int64) (*Catalog, error) {
-	f, err := os.Open(path)
+	data, err := readlimit.ReadBounded(path, maxSize, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("read exposure catalog: not a regular file")
-	}
-	if maxSize > 0 && info.Size() > maxSize {
-		return nil, fmt.Errorf("exposure catalog %s exceeds max size %d bytes (file is %d)", path, maxSize, info.Size())
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, fmt.Errorf("read exposure catalog: %w", err)
+		return nil, fmt.Errorf("read exposure catalog %s: %w", path, err)
 	}
 	return Parse(data)
 }
@@ -280,17 +264,32 @@ func build(schemaVersion string, in []Entry) (*Catalog, error) {
 	c := &Catalog{SchemaVersion: schemaVersion, index: map[string][]*Entry{}}
 	for i := range in {
 		e := in[i]
+		// Trim whitespace from string fields first so validation catches
+		// hand-edited catalogs where a field is all-whitespace.
+		e.ID = strings.TrimSpace(e.ID)
+		e.Ecosystem = strings.TrimSpace(e.Ecosystem)
+		e.Package = strings.TrimSpace(e.Package)
 		if e.ID == "" {
 			return nil, fmt.Errorf("catalog entry %d: missing id", i)
 		}
 		if e.Ecosystem == "" {
 			return nil, fmt.Errorf("catalog entry %q: missing ecosystem", e.ID)
 		}
+		if !model.IsSupportedEcosystem(e.Ecosystem) {
+			return nil, fmt.Errorf("catalog entry %q: unsupported ecosystem %q (supported: %s)",
+				e.ID, e.Ecosystem, strings.Join(model.SupportedEcosystems(), ", "))
+		}
 		if e.Package == "" {
 			return nil, fmt.Errorf("catalog entry %q: missing package", e.ID)
 		}
 		if len(e.Versions) == 0 {
 			return nil, fmt.Errorf("catalog entry %q: at least one version is required (v0.1 only supports exact-version matching)", e.ID)
+		}
+		for j, v := range e.Versions {
+			e.Versions[j] = strings.TrimSpace(v)
+			if e.Versions[j] == "" {
+				return nil, fmt.Errorf("catalog entry %q: versions[%d] is empty", e.ID, j)
+			}
 		}
 		e.normalized = normalizeName(e.Ecosystem, e.Package)
 		c.Entries = append(c.Entries, e)
